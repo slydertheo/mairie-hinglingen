@@ -23,7 +23,11 @@ fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 const app = express();
 app.disable('x-powered-by');
 app.use(express.json({ limit: '2mb' }));
-app.use('/uploads', express.static(UPLOAD_DIR, { maxAge: '30d', immutable: true }));
+app.use('/uploads', (req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Content-Security-Policy', "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'");
+  next();
+}, express.static(UPLOAD_DIR, { maxAge: '30d', immutable: true }));
 
 function requireAuth(req, res, next) {
   const header = req.headers.authorization || '';
@@ -37,11 +41,32 @@ function requireAuth(req, res, next) {
   }
 }
 
+// Limitation des tentatives de connexion : 5 échecs max par IP, blocage 15 min.
+const LOGIN_MAX_ATTEMPTS = 5;
+const LOGIN_BLOCK_MS = 15 * 60 * 1000;
+const loginAttempts = new Map();
+
+function safeEqual(a, b) {
+  const ha = crypto.createHash('sha256').update(a).digest();
+  const hb = crypto.createHash('sha256').update(b).digest();
+  return crypto.timingSafeEqual(ha, hb);
+}
+
 app.post('/api/login', (req, res) => {
+  const ip = req.headers['x-real-ip'] || req.socket.remoteAddress || 'unknown';
+  const now = Date.now();
+  const entry = loginAttempts.get(ip);
+  if (entry && entry.blockedUntil > now) {
+    const minutes = Math.ceil((entry.blockedUntil - now) / 60000);
+    return res.status(429).json({ error: `Trop de tentatives. Réessayez dans ${minutes} min.` });
+  }
   const { password } = req.body || {};
-  if (typeof password !== 'string' || password !== ADMIN_PASSWORD) {
+  if (typeof password !== 'string' || !safeEqual(password, ADMIN_PASSWORD)) {
+    const count = (entry && entry.blockedUntil <= now && entry.count >= LOGIN_MAX_ATTEMPTS ? 0 : (entry ? entry.count : 0)) + 1;
+    loginAttempts.set(ip, { count, blockedUntil: count >= LOGIN_MAX_ATTEMPTS ? now + LOGIN_BLOCK_MS : 0 });
     return res.status(401).json({ error: 'Mot de passe incorrect' });
   }
+  loginAttempts.delete(ip);
   const token = jwt.sign({ role: 'admin' }, JWT_SECRET, { expiresIn: '30d' });
   res.json({ token });
 });
@@ -77,6 +102,9 @@ app.put('/api/content/:key', requireAuth, async (req, res) => {
   }
 });
 
+// Seules ces extensions sont acceptées (pas de SVG/HTML, qui peuvent contenir du script).
+const ALLOWED_IMAGE_EXT = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp', '.avif']);
+
 const storage = multer.diskStorage({
   destination: UPLOAD_DIR,
   filename: (req, file, cb) => {
@@ -89,7 +117,10 @@ const upload = multer({
   storage,
   limits: { fileSize: 8 * 1024 * 1024 },
   fileFilter: (req, file, cb) => {
-    if (!file.mimetype.startsWith('image/')) return cb(new Error('Seules les images sont acceptées'));
+    const ext = path.extname(file.originalname).toLowerCase();
+    if (!file.mimetype.startsWith('image/') || file.mimetype === 'image/svg+xml' || !ALLOWED_IMAGE_EXT.has(ext)) {
+      return cb(new Error('Seules les images JPG, PNG, GIF, WebP ou AVIF sont acceptées'));
+    }
     cb(null, true);
   },
 });
@@ -104,7 +135,7 @@ app.post('/api/upload', requireAuth, (req, res) => {
 
 init()
   .then(() => {
-    app.listen(PORT, () => {
+    app.listen(PORT, '127.0.0.1', () => {
       console.log(`API mairie-hinglingen à l'écoute sur le port ${PORT}`);
     });
   })
