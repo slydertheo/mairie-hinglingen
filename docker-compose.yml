@@ -1,0 +1,69 @@
+# Mairie de Hinglingen : site (nginx) + API (Express) + base PostgreSQL
+#   docker compose up -d
+# Fichier .env à côté de ce fichier (jamais commité) :
+#   POSTGRES_PASSWORD=...   ADMIN_PASSWORD=...   JWT_SECRET=...
+
+x-hardening: &hardening
+  restart: unless-stopped
+  cap_drop: [ALL]
+  security_opt:
+    - no-new-privileges:true
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
+
+services:
+  web:
+    <<: *hardening
+    image: ${HINGLINGEN_WEB_IMAGE:-ghcr.io/slydertheo/mairie-hinglingen-web:latest}
+    build: .
+    container_name: hinglingen-web
+    depends_on: [api]
+    ports:
+      # 127.0.0.1 uniquement : le nginx du serveur fait le HTTPS devant
+      - "127.0.0.1:${HINGLINGEN_PORT:-8090}:8080"
+    read_only: true
+    tmpfs: [/tmp]
+    mem_limit: 64m
+
+  api:
+    <<: *hardening
+    image: ${HINGLINGEN_API_IMAGE:-ghcr.io/slydertheo/mairie-hinglingen-api:latest}
+    build: ./server
+    container_name: hinglingen-api
+    depends_on:
+      db: { condition: service_healthy }
+    environment:
+      DATABASE_URL: postgresql://mairie_user:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD manquant}@db:5432/mairie_hinglingen
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?ADMIN_PASSWORD manquant}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET manquant}
+    volumes:
+      - ./data/uploads:/app/uploads
+    read_only: true
+    tmpfs: [/tmp]
+    mem_limit: 256m
+    # Pas de port publié : joignable uniquement par le conteneur web
+
+  db:
+    <<: *hardening
+    image: postgres:18-alpine
+    container_name: hinglingen-db
+    environment:
+      POSTGRES_DB: mairie_hinglingen
+      POSTGRES_USER: mairie_user
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD manquant}
+    # Lancé directement en utilisateur postgres (uid 70) : aucun droit root, gosu inutilisé
+    user: "70:70"
+    volumes:
+      - pgdata:/var/lib/postgresql
+    tmpfs: ["/var/run/postgresql:uid=70,gid=70"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mairie_user -d mairie_hinglingen"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    mem_limit: 256m
+    # Pas de port publié : la base n'est accessible que depuis l'API
+
+volumes:
+  pgdata:   # volume Docker dédié (sauvegardé par pg_dump)

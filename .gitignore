@@ -22,3 +22,6 @@ yarn-error.log*
 # Fichiers uploadés par l'admin (spécifiques à chaque déploiement)
 server/uploads/*
 !server/uploads/.gitkeep
+
+# Données Docker locales (base, uploads)
+data/

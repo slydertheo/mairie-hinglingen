@@ -1,0 +1,13 @@
+node_modules
+server/node_modules
+dist
+.git
+.github
+**/.env
+**/.env.*
+!**/.env.example
+server/uploads
+*.png
+*.md
+docker-compose*.yml
+server

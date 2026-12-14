@@ -135,7 +135,8 @@ app.post('/api/upload', requireAuth, (req, res) => {
 
 init()
   .then(() => {
-    app.listen(PORT, '127.0.0.1', () => {
+    // 127.0.0.1 par défaut (pm2) ; HOST=0.0.0.0 dans le conteneur Docker
+    app.listen(PORT, process.env.HOST || '127.0.0.1', () => {
       console.log(`API mairie-hinglingen à l'écoute sur le port ${PORT}`);
     });
   })
