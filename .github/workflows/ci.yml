@@ -1,6 +1,6 @@
 # CI de la mairie de Hinglingen
 #  - à chaque push / pull request : audit npm, build des images web + api, scan Trivy
-#  - sur main uniquement : publication sur ghcr.io
+#  - sur main uniquement : publication sur ghcr.io, puis déploiement automatique sur le VPS
 # Actions épinglées par commit pour éviter les actions compromises.
 
 name: CI
@@ -16,7 +16,8 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # sur main, un run en cours (et son déploiement) n'est jamais interrompu
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   TRIVY_VERSION: "0.77.0"
@@ -97,3 +98,28 @@ jobs:
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         run: |
           for tag in $(echo "${{ steps.meta.outputs.tags }}"); do docker push "$tag"; done
+
+  deploy:
+    name: Déploiement sur le VPS
+    needs: image
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    environment: production
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    permissions: {}
+    steps:
+      # La clé ne peut lancer qu'une commande sur le serveur : « déployer ce site ».
+      # Le serveur télécharge l'image, redémarre, vérifie et revient en arrière en cas d'échec.
+      - name: Déploiement
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy && chmod 600 ~/.ssh/deploy
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          ssh -i ~/.ssh/deploy -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes \
+              -o ConnectTimeout=20 deploy@51.178.85.177
+          rm -f ~/.ssh/deploy
